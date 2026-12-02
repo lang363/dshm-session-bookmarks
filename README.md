@@ -1,2 +1,19 @@
-# dsh-session-bookmarks
-DeepSeek Harness conversation bookmarks and local preferences
+# 收藏的对话
+
+在对话顶栏点星标，或在侧栏对话的「⋯」菜单选择「收藏对话」。从侧栏的「收藏的对话」打开收藏夹，可按标题搜索、打开原对话或取消收藏。
+
+## 收藏设置
+
+从收藏页右上角的设置图标进入，也可以打开「插件 → 已安装 → 收藏的对话」详情。可以选择最新、最早或按标题排序，并分别设置是否显示已归档的收藏、收藏时间、对话顶部的星标和侧栏对话列表的收藏标记。设置会即时生效并保存在当前界面；恢复默认不会删除收藏。即使隐藏星标，也能从「⋯」菜单收藏。
+
+收藏仅在当前应用的 Web 界面（或当前浏览器站点）本地保存。不会上传、跨设备同步、复制或修改对话正文。清除站点数据会清空收藏；取消收藏不会删除对话。已归档的收藏默认显示，打开前要先在原工作区取消归档。
+
+## 本地安装（DSHM 0.2.3-alpha.3）
+
+端侧的「安装插件」不支持直接导入本地 `.tgz`。离线安装时，将包内容放到当前 DSHM profile 的 `dsh-session-bookmarks` 目录，再复制一份到该 profile 的 `node_modules/dsh-session-bookmarks`。在同一个 profile 的 `package.json` 中，把 `"dsh-session-bookmarks": "file:./dsh-session-bookmarks"` 加入 `dependencies`，并将 `"dsh-session-bookmarks"` 加入 `dsh.profile.bundles` 数组。保留已有依赖和 bundle 顺序。
+
+不要把插件单独插入 profile 的 `cordis.patch.yml`：DSHM 启动时会重建该文件。已通过旧版的临时插入方式安装时，迁移后不要保留同名插入项。重新打开 DSHM 后，在「插件 → 已安装」可找到本地包；在侧栏打开收藏页。标准桌面版如果支持安装本地 tarball，可以直接使用配套的 `.tgz`。
+
+## 测试
+
+在源码目录运行 `node test/client.test.cjs`。测试以模拟的 DSH 插槽和浏览器环境覆盖收藏、取消、筛选、重新加载、归档/不可用、存储失败与原会话跳转。
