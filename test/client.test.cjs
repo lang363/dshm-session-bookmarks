@@ -13,6 +13,7 @@ function fixture(disk = new Map(), controls = {}) {
   let state = [];
   let position = 0;
   const slots = new Map();
+  const menus = new Map();
   const cleanups = [];
   const listeners = new Map();
   const calls = [];
@@ -50,10 +51,18 @@ function fixture(disk = new Map(), controls = {}) {
     locale: { getLocale: () => ({ active: controls.locale ?? 'zh' }), subscribe: () => () => {} },
     layout: { toggleSidebar() { calls.push('sidebar'); } },
     uiWorkspace: { openSession(target) { calls.push(target); } },
+    contextMenus: {
+      register(contribution) {
+        menus.set(contribution.id, contribution);
+        return () => menus.delete(contribution.id);
+      },
+    },
     effect(register) { cleanups.push(register()); },
     slots: {
       inject(_name, register) { return register(); },
-      register(meta, render) { slots.set(meta.name, { meta, render }); },
+      register(meta, render) {
+        slots.set(meta.name === 'contextMenu.icon' ? meta.key : meta.name, { meta, render });
+      },
     },
   });
 
@@ -61,11 +70,9 @@ function fixture(disk = new Map(), controls = {}) {
   // WorkspaceSnapshot.archivedSessionIds is a readonly array, not an archive Set.
   const archived = [];
   return {
-    slots, disk, listeners, styles, calls, sessions, archived,
+    slots, menus, disk, listeners, styles, calls, sessions, archived,
     menu(sessionId, displayTitle) {
-      return slots.get('sidebar.workspaces.session.menu.item').render({
-        sessionId, displayTitle, useMenuOpenState: () => [true, open => calls.push(open)],
-      });
+      return menus.get(`${id}.session`).resolve({ sessionId, displayTitle }, new AbortController().signal)[0];
     },
     header(sessionId, blank = false, subagent = null) {
       return slots.get('conversation.session.header.utilities').render({
@@ -104,9 +111,7 @@ test('uses matching main and sidebar keys, and persists bookmarks across reloads
   assert.equal(f.slots.get('sidebar.panellist').meta.label(), '收藏的对话');
   assert.equal(f.slots.get('sidebar.panellist').meta.id, f.slots.get('main').meta.key);
   assert.match(text(f.page()), /还没有收藏/);
-  assert.equal(f.menu('a', '产品计划').props.role, 'menuitem');
-  f.menu('a', '产品计划').props.onClick();
-  assert.deepEqual(f.calls, [false]);
+  f.menu('a', '产品计划').run();
   assert.equal(f.header('a').props['aria-pressed'], true);
   f.stop();
   assert.equal(f.styles.size, 0);
@@ -128,7 +133,7 @@ test('header adds/removes, search narrows results, archived and missing sessions
   assert.equal(f.header('a', false, {}), null);
   f.header('a').props.onClick();
   f.header('b').props.onClick();
-  f.menu('missing', '无来源').props.onClick();
+  f.menu('missing', '无来源').run();
   assert.equal(openButtons(f.page()).length, 3);
 
   const [search] = nodes(f.page(), n => n.tag === 'input');
@@ -158,13 +163,15 @@ test('updates from another tab and reports storage failures without falsely chan
   assert.equal(f.header('a').props['aria-pressed'], true);
 
   controls.readOnly = true;
-  f.menu('a', 'A').props.onClick();
+  const failedAction = f.menu('a', 'A');
+  assert.match(failedAction.failureLabel, /could not be read or saved/);
+  assert.throws(() => failedAction.run(), /could not be read or saved/);
   assert.equal(f.calls.length, 0);
   assert.equal(f.header('a').props['aria-pressed'], true);
   assert.match(text(f.page()), /could not be read or saved/);
 
   const imperfect = fixture(new Map([[key, '{invalid json']]));
-  imperfect.menu('a', 'A').props.onClick();
+  assert.throws(() => imperfect.menu('a', 'A').run(), /无法读取或保存收藏/);
   assert.equal(imperfect.disk.get(key), '{invalid json');
 });
 
@@ -198,7 +205,7 @@ test('settings are shared between plugin details and the bookmark page, persist,
   choose(f.settings(), 'rowStar', { checked: false });
   assert.equal(f.header('a'), null);
   assert.equal(f.mark('a'), null);
-  assert.equal(f.menu('a', 'Alpha').props.role, 'menuitem');
+  assert.equal(f.menu('a', 'Alpha').label, 'Remove bookmark');
   const reloaded = fixture(f.disk, { locale: 'en' });
   assert.equal(reloaded.header('a'), null);
   assert.equal(field(reloaded.settings(), 'sort').props.value, 'title');
@@ -210,7 +217,7 @@ test('settings are shared between plugin details and the bookmark page, persist,
 
 test('archive filter does not remove saved rows or hide archive status when dates are off', () => {
   const f = fixture();
-  f.menu('a', '产品').props.onClick();
+  f.menu('a', '产品').run();
   f.archived.push('a');
   choose(f.settings(), 'showDate', { checked: false });
   assert.match(text(openButtons(f.page())[0]), /已归档/);
