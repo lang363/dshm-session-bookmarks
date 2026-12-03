@@ -46,7 +46,11 @@ function fixture(disk = new Map(), controls = {}) {
   class TestDate extends Date { static now() { return controls.now ?? Date.now(); } }
   vm.runInNewContext(code, { window, document, Date: TestDate });
   assert.equal(registered.id, id);
-  const plugin = registered.factory(name => { assert.equal(name, 'react'); return react; });
+  const plugin = registered.factory(name => {
+    if (name === 'react') return react;
+    assert.equal(name, '@deepseek-ai/dsh-client-ui-primitives/client');
+    return { Button: 'native-button', Tooltip: 'native-tooltip' };
+  });
   assert.equal(plugin.name, id);
   plugin.apply({
     locale: { getLocale: () => ({ active: controls.locale ?? 'zh' }), subscribe: () => () => {} },
@@ -77,6 +81,9 @@ function fixture(disk = new Map(), controls = {}) {
       return menus.get(`${id}.session`).resolve({ sessionId, displayTitle }, new AbortController().signal)[0];
     },
     header(sessionId, blank = false, subagent = null) {
+      return this.headerUtility(sessionId, blank, subagent)?.children[0] ?? null;
+    },
+    headerUtility(sessionId, blank = false, subagent = null) {
       return slots.get('conversation.session.header.utilities').render({
         sessionId, useSession: select => select({ blank, subagent }), useSessions: select => select(sessions),
       });
@@ -109,6 +116,27 @@ function text(node) {
 }
 
 const openButtons = page => nodes(page, node => node.props.className === 'dsb-open');
+
+test('header bookmark uses the native compact toolbar hover and tooltip without changing the sidebar star', () => {
+  const f = fixture();
+  const manifest = JSON.parse(readFileSync(join(__dirname, '../package.json'), 'utf8'));
+  assert.ok(manifest.dsh.client.inject.includes('@deepseek-ai/dsh-client-ui-primitives'));
+  const utility = f.headerUtility('a');
+  assert.equal(utility.tag, 'native-tooltip');
+  assert.equal(utility.props.label, '收藏对话');
+  assert.equal(utility.props.side, 'bottom');
+  assert.equal(utility.props.delayMs, 500);
+  const button = f.header('a');
+  assert.equal(button.tag, 'native-button');
+  assert.equal(button.props.size, 'sm');
+  assert.equal(button.props.variant, 'ghost');
+  assert.equal(button.props.className, 'dsb-header-star');
+  assert.equal(button.children[0].props.size, 16);
+  assert.equal(f.rowStar('a').tag, 'button');
+  button.props.onClick();
+  assert.equal(f.header('a').props['aria-pressed'], true);
+  assert.equal(f.headerUtility('a').props.label, '取消收藏');
+});
 
 test('leading sidebar star toggles only the captured row and has hover and keyboard affordances', () => {
   const controls = {};

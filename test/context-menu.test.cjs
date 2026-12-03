@@ -16,7 +16,13 @@ test('uses the native session menu row and icon slots, including live add/remove
   const window = {
     localStorage: { getItem: key => disk.get(key) ?? null, setItem: (key, value) => disk.set(key, value) },
     addEventListener: noOp, removeEventListener: noOp,
-    __ModuleLoader__: { load: ({ factory }) => { plugin = factory(() => ({ createElement: (type, props) => ({ type, props }) })); } },
+    __ModuleLoader__: { load: ({ factory }) => {
+      plugin = factory(name => {
+        if (name === 'react') return { createElement: (type, props) => ({ type, props }) };
+        assert.equal(name, '@deepseek-ai/dsh-client-ui-primitives/client');
+        return { Button: 'native-button', Tooltip: 'native-tooltip' };
+      });
+    } },
   };
   const document = { createElement: () => ({ remove: noOp }), head: { appendChild: noOp } };
   runInNewContext(readFileSync(join(root, 'lib/client.js'), 'utf8'), { window, document });
