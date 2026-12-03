@@ -52,6 +52,7 @@ function fixture(disk = new Map(), controls = {}) {
     layout: { toggleSidebar() { calls.push('sidebar'); } },
     uiWorkspace: { openSession(target) { calls.push(target); } },
     contextMenus: {
+      notify(message) { calls.push(message); },
       register(contribution) {
         menus.set(contribution.id, contribution);
         return () => menus.delete(contribution.id);
@@ -88,7 +89,9 @@ function fixture(disk = new Map(), controls = {}) {
       });
     },
     settings(view = 'page') { return slots.get('plugins.bundle.config').render({ view }); },
-    mark(sessionId) { return slots.get('sidebar.session.row.trailing').render({ sessionId }); },
+    rowStar(sessionId) {
+      return slots.get('sidebar.session.row.leading').render({ sessionId, useSessions: select => select(sessions) });
+    },
     stop() { for (const dispose of cleanups.reverse()) dispose(); },
   };
 }
@@ -105,6 +108,33 @@ function text(node) {
 }
 
 const openButtons = page => nodes(page, node => node.props.className === 'dsb-open');
+
+test('leading sidebar star toggles only the captured row and has hover and keyboard affordances', () => {
+  const controls = {};
+  const f = fixture(new Map(), controls);
+  assert.equal(f.slots.has('sidebar.session.row.trailing'), false);
+  const [style] = f.styles;
+  assert.match(style.textContent, /data-row-key\^="session:"]\:hover \.dsb-row-star/);
+  assert.match(style.textContent, /aria-pressed=false\]:focus-visible/);
+  assert.match(style.textContent, /data-session-schedule-mark\]\) \{ width:34px/);
+  let stopped = 0;
+  const press = () => f.rowStar('a').props.onClick({ stopPropagation() { stopped++; } });
+  assert.equal(f.rowStar('a').tag, 'button');
+  assert.equal(f.rowStar('a').props['aria-pressed'], false);
+  press();
+  assert.equal(f.rowStar('a').props['aria-pressed'], true);
+  assert.equal(f.rowStar('b').props['aria-pressed'], false);
+  assert.equal(JSON.parse(f.disk.get(key))[0].title, f.sessions.byId.a.title);
+  press();
+  assert.equal(f.rowStar('a').props['aria-pressed'], false);
+  assert.deepEqual(JSON.parse(f.disk.get(key)), []);
+  assert.deepEqual(f.calls, []);
+  controls.readOnly = true;
+  press();
+  assert.match(f.calls[0], /无法读取或保存收藏/);
+  assert.equal(f.rowStar('a').props['aria-pressed'], false);
+  assert.equal(stopped, 3);
+});
 
 test('uses matching main and sidebar keys, and persists bookmarks across reloads', () => {
   const f = fixture();
@@ -204,14 +234,14 @@ test('settings are shared between plugin details and the bookmark page, persist,
   choose(f.settings(), 'headerStar', { checked: false });
   choose(f.settings(), 'rowStar', { checked: false });
   assert.equal(f.header('a'), null);
-  assert.equal(f.mark('a'), null);
+  assert.equal(f.rowStar('a'), null);
   assert.equal(f.menu('a', 'Alpha').label, 'Remove bookmark');
   const reloaded = fixture(f.disk, { locale: 'en' });
   assert.equal(reloaded.header('a'), null);
   assert.equal(field(reloaded.settings(), 'sort').props.value, 'title');
   nodes(reloaded.settings(), node => text(node) === 'Restore defaults' && node.tag === 'button')[0].props.onClick();
   assert.equal(field(reloaded.settings(), 'sort').props.value, 'newest');
-  assert.ok(reloaded.mark('a'));
+  assert.ok(reloaded.rowStar('a'));
   assert.equal(f.disk.get(key), raw);
 });
 
