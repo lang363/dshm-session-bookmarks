@@ -43,7 +43,8 @@ function fixture(disk = new Map(), controls = {}) {
     },
     useSyncExternalStore: (_sub, snapshot) => snapshot(),
   };
-  vm.runInNewContext(code, { window, document });
+  class TestDate extends Date { static now() { return controls.now ?? Date.now(); } }
+  vm.runInNewContext(code, { window, document, Date: TestDate });
   assert.equal(registered.id, id);
   const plugin = registered.factory(name => { assert.equal(name, 'react'); return react; });
   assert.equal(plugin.name, id);
@@ -84,7 +85,7 @@ function fixture(disk = new Map(), controls = {}) {
       position = 0;
       return slots.get('main').render({
         useSessions: select => select(sessions),
-        useWorkspaces: select => select({ archivedSessionIds: archived }),
+        useWorkspaces: select => select({ archivedSessionIds: archived, phase: controls.workspacePhase ?? 'ready' }),
         useMobile: () => controls.mobile ?? false,
       });
     },
@@ -215,6 +216,71 @@ test('updates from another tab and reports storage failures without falsely chan
 const prefsKey = `${id}:settings:v1`;
 const field = (form, name) => nodes(form, node => node.props.name === name)[0];
 const choose = (form, name, currentTarget) => field(form, name).props.onChange({ currentTarget });
+
+test('status and time filters compose with title search, and clearing does not write preferences', () => {
+  const day = 86400000;
+  const now = 100 * day;
+  const raw = JSON.stringify([
+    { id: 'a', title: 'A', savedAt: now - 7 * day },
+    { id: 'b', title: 'B', savedAt: now - 7 * day - 1 },
+    { id: 'missing', title: '旧对话', savedAt: now - 30 * day },
+    { id: 'older', title: '更旧对话', savedAt: now - 30 * day - 1 },
+  ]);
+  const settings = JSON.stringify({ showArchived: false, sort: 'oldest' });
+  const f = fixture(new Map([[key, raw], [prefsKey, settings]]), { now });
+  f.archived.push('b');
+  const labels = () => openButtons(f.page()).map(row => text(row.children[0]));
+  const filter = (name, value) => choose(f.page(), `bookmark-${name}`, { value });
+  const search = value => nodes(f.page(), n => n.props.type === 'search')[0].props.onChange({ currentTarget: { value } });
+  assert.deepEqual(labels(), ['更旧对话', '旧对话', '重命名：产品计划']);
+  filter('status', 'archived');
+  assert.deepEqual(labels(), ['旅行备忘']);
+  assert.equal(openButtons(f.page())[0].props.disabled, true);
+  filter('date', '7');
+  assert.deepEqual(labels(), []);
+  assert.match(text(f.page()), /显示 0 \/ 4 个收藏/);
+  filter('status', 'openable');
+  assert.deepEqual(labels(), ['重命名：产品计划']);
+  search('不存在');
+  assert.deepEqual(labels(), []);
+  search('产品 计划');
+  assert.deepEqual(labels(), ['重命名：产品计划']);
+  search('');
+  filter('status', 'missing');
+  filter('date', '30');
+  assert.deepEqual(labels(), ['旧对话']);
+  search('旧');
+  nodes(f.page(), node => node.props.className === 'dsb-clear')[0].props.onClick();
+  assert.equal(field(f.page(), 'bookmark-status').props.value, 'default');
+  assert.equal(field(f.page(), 'bookmark-date').props.value, 0);
+  assert.deepEqual(labels(), ['更旧对话', '旧对话', '重命名：产品计划']);
+  assert.equal(f.disk.get(key), raw);
+  assert.equal(f.disk.get(prefsKey), settings);
+});
+
+test('availability waits for workspace and session snapshots and gives archive state priority', () => {
+  const controls = { workspacePhase: 'pending' };
+  const f = fixture(new Map(), controls);
+  f.menu('a', '已知标题').run();
+  f.menu('missing', '找不到').run();
+  assert.ok(openButtons(f.page()).every(row => row.props.disabled));
+  choose(f.page(), 'bookmark-status', { value: 'openable' });
+  assert.equal(openButtons(f.page()).length, 0);
+  assert.match(text(f.page()), /正在载入/);
+  controls.workspacePhase = 'ready';
+  f.archived.push('a');
+  f.sessions.phase = 'pending';
+  assert.equal(openButtons(f.page()).length, 0);
+  choose(f.page(), 'bookmark-status', { value: 'missing' });
+  assert.equal(openButtons(f.page()).length, 0);
+  assert.match(text(f.page()), /正在载入/);
+  f.sessions.phase = 'ready';
+  assert.equal(openButtons(f.page()).length, 1);
+  assert.match(text(openButtons(f.page())[0]), /找不到/);
+  choose(f.page(), 'bookmark-status', { value: 'archived' });
+  assert.equal(openButtons(f.page()).length, 1);
+  assert.match(text(openButtons(f.page())[0]), /已归档/);
+});
 
 test('settings are shared between plugin details and the bookmark page, persist, and reset without touching bookmarks', () => {
   const raw = JSON.stringify([{ id: 'a', title: 'B', savedAt: 20 }, { id: 'b', title: 'A', savedAt: 10 }]);
