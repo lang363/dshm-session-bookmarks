@@ -116,6 +116,13 @@ test('leading sidebar star toggles only the captured row and has hover and keybo
   const [style] = f.styles;
   assert.match(style.textContent, /data-row-key\^="session:"]\:hover \.dsb-row-star/);
   assert.match(style.textContent, /aria-pressed=false\]:focus-visible/);
+  const baseStarCss = style.textContent.match(/\.dsb-row-star \{([^}]+)\}/)[1];
+  assert.match(baseStarCss, /width:24px; height:24px; margin:-4px;/);
+  assert.match(baseStarCss, /border-radius:var\(--dsw-radius-xs\)/);
+  assert.match(baseStarCss, /background:transparent/);
+  assert.match(baseStarCss, /color:var\(--dsw-alias-label-tertiary\)/);
+  assert.match(style.textContent, /\.dsb-row-star:hover \{ color:var\(--dsw-alias-label-primary\); \}/);
+  assert.match(style.textContent, /\.dsb-row-star:focus-visible \{ outline-offset:-2px; \}/);
   assert.match(style.textContent, /data-session-schedule-mark\]\) \{ width:34px/);
   let stopped = 0;
   const press = () => f.rowStar('a').props.onClick({ stopPropagation() { stopped++; } });
