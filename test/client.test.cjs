@@ -30,21 +30,55 @@ function fixture(disk = new Map(), controls = {}) {
     addEventListener(name, listener) { listeners.set(name, listener); },
     removeEventListener(name, listener) { if (listeners.get(name) === listener) listeners.delete(name); },
   };
+  const clicks = [];
   const document = {
-    createElement() { return { remove() { styles.delete(this); } }; },
+    createElement(tag) {
+      if (tag === 'a') {
+        return {
+          href: '', download: '', click() { clicks.push({ href: this.href, download: this.download }); }, remove() {},
+        };
+      }
+      return { remove() { styles.delete(this); } };
+    },
     head: { appendChild(style) { styles.add(style); } },
+    body: { appendChild() {} },
+  };
+  const blobs = new Map();
+  let blobSeq = 0;
+  class TestBlob {
+    constructor(parts, options) { this.parts = parts; this.type = options?.type ?? ''; }
+    async text() { return this.parts.join(''); }
+  }
+  const TestURL = {
+    createObjectURL(blob) { const url = `blob:test-${++blobSeq}`; blobs.set(url, blob); return url; },
+    revokeObjectURL() {},
   };
   const react = {
     createElement: (tag, props, ...children) => ({ tag, props: props ?? {}, children }),
     useState(value) {
+      // Capture the array this render uses: the setter is called after the
+      // render returns, when the fixture has restored its previous bucket.
+      const bucket = state;
       const index = position++;
-      if (!(index in state)) state[index] = value;
-      return [state[index], next => { state[index] = next; }];
+      if (!(index in bucket)) bucket[index] = value;
+      return [bucket[index], next => { bucket[index] = next; }];
     },
     useSyncExternalStore: (_sub, snapshot) => snapshot(),
   };
+  // One hook-state bucket per rendered component key, so a re-render keeps its
+  // own search and filter state without leaking slots into a sibling component.
+  const buckets = new Map();
+  const fetchCalls = [];
+  const fetch = controls.fetch === undefined ? undefined : async (input, init) => {
+    fetchCalls.push({ input, init });
+    return controls.fetch(input, init, fetchCalls.length);
+  };
   class TestDate extends Date { static now() { return controls.now ?? Date.now(); } }
-  vm.runInNewContext(code, { window, document, Date: TestDate });
+  const sandbox = {
+    window, document, Date: TestDate, Blob: TestBlob, URL: TestURL,
+    ...(fetch === undefined ? {} : { fetch }),
+  };
+  vm.runInNewContext(code, sandbox);
   assert.equal(registered.id, id);
   const plugin = registered.factory(name => {
     if (name === 'react') return react;
@@ -75,8 +109,24 @@ function fixture(disk = new Map(), controls = {}) {
   const sessions = { phase: 'ready', byId: { a: { title: '重命名：产品计划' }, b: { title: '旅行备忘' } } };
   // WorkspaceSnapshot.archivedSessionIds is a readonly array, not an archive Set.
   const archived = [];
+  // Each accessor renders one component under its own bucket: hooks start at
+  // index 0 per bucket and persist across that component's renders.
+  const render = (key, name, props) => {
+    const previous = { state, position };
+    state = buckets.get(key) ?? [];
+    position = 0;
+    try {
+      const result = slots.get(name).render(props);
+      buckets.set(key, state);
+      return result;
+    } finally {
+      state = previous.state;
+      position = previous.position;
+    }
+  };
   return {
-    slots, menus, disk, listeners, styles, calls, sessions, archived,
+    slots, menus, disk, listeners, styles, calls, sessions, archived, fetchCalls, clicks, blobs,
+    settle() { return new Promise(resolve => setImmediate(resolve)); },
     menu(sessionId, displayTitle) {
       return menus.get(`${id}.session`).resolve({ sessionId, displayTitle }, new AbortController().signal)[0];
     },
@@ -84,21 +134,40 @@ function fixture(disk = new Map(), controls = {}) {
       return this.headerUtility(sessionId, blank, subagent)?.children[0] ?? null;
     },
     headerUtility(sessionId, blank = false, subagent = null) {
-      return slots.get('conversation.session.header.utilities').render({
+      return render('header', 'conversation.session.header.utilities', {
         sessionId, useSession: select => select({ blank, subagent }), useSessions: select => select(sessions),
       });
     },
     page() {
-      position = 0;
-      return slots.get('main').render({
+      return render('main', 'main', {
         useSessions: select => select(sessions),
         useWorkspaces: select => select({ archivedSessionIds: archived, phase: controls.workspacePhase ?? 'ready' }),
         useMobile: () => controls.mobile ?? false,
       });
     },
-    settings(view = 'page') { return slots.get('plugins.bundle.config').render({ view }); },
+    settings(view = 'page') { return render('config', 'plugins.bundle.config', { view }); },
+    inlineSettings() {
+      const page = render('main', 'main', {
+        useSessions: select => select(sessions),
+        useWorkspaces: select => select({ archivedSessionIds: archived, phase: controls.workspacePhase ?? 'ready' }),
+        useMobile: () => controls.mobile ?? false,
+      });
+      const inline = nodes(page, node => typeof node.tag === 'function' && node.tag.name === 'Settings')[0];
+      if (!inline) return null;
+      const previous = { state, position };
+      state = buckets.get('inline') ?? [];
+      position = 0;
+      try {
+        const result = inline.tag(inline.props);
+        buckets.set('inline', state);
+        return result;
+      } finally {
+        state = previous.state;
+        position = previous.position;
+      }
+    },
     rowStar(sessionId) {
-      return slots.get('sidebar.session.row.leading').render({ sessionId, useSessions: select => select(sessions) });
+      return render('row', 'sidebar.session.row.leading', { sessionId, useSessions: select => select(sessions) });
     },
     stop() { for (const dispose of cleanups.reverse()) dispose(); },
   };
@@ -219,8 +288,7 @@ test('header adds/removes, search narrows results, archived and missing sessions
   assert.equal(f.header('a').props['aria-pressed'], false);
 });
 
-test('updates from another tab and reports storage failures without falsely changing state', () => {
-  const controls = { locale: 'en' };
+test('updates from another tab and reports storage failures without falsely changing state', () => {  const controls = { locale: 'en' };
   const disk = new Map();
   const f = fixture(disk, controls);
   assert.match(text(f.page()), /No bookmarks yet/);
@@ -323,8 +391,8 @@ test('settings are shared between plugin details and the bookmark page, persist,
   assert.equal(trigger().props['aria-expanded'], false);
   trigger().props.onClick();
   assert.equal(trigger().props['aria-expanded'], true);
-  const [inline] = nodes(f.page(), node => typeof node.tag === 'function' && node.tag.name === 'Settings');
-  const inlineSettings = () => inline.tag(inline.props);
+  const inlineSettings = () => f.inlineSettings();
+  assert.ok(inlineSettings(), 'the inline settings form opens with the gear');
   choose(inlineSettings(), 'sort', { value: 'oldest' });
   assert.equal(field(f.settings(), 'sort').props.value, 'oldest');
   assert.match(text(openButtons(f.page())[0]), /Beta/);
@@ -374,4 +442,76 @@ test('invalid preferences fall back and changes from other tabs or storage error
   choose(f.settings(), 'showDate', { checked: true });
   assert.match(text(f.settings()), /Settings could not be read or saved/);
   assert.equal(field(f.settings(), 'showDate').props.checked, false);
+});
+
+const jsonResponse = (body, status = 200) => ({ ok: status >= 200 && status < 300, status, json: async () => body });
+
+test('a missing data file is seeded from local bookmarks and reports its location', async () => {
+  const posted = [];
+  const f = fixture(new Map([[key, JSON.stringify([{ id: 'a', title: '产品', savedAt: 7 }])]]), {
+    fetch: async (input, init) => {
+      if (init?.method === 'POST') { posted.push(JSON.parse(init.body)); return jsonResponse({ ok: true, path: '/home/storages/dsh-session-bookmarks/bookmarks.json' }); }
+      return jsonResponse({ ok: true, exists: false, path: '/home/storages/dsh-session-bookmarks/bookmarks.json', doc: { bookmarks: [], settings: null } });
+    },
+  });
+  await f.settle(); await f.settle();
+  assert.equal(posted.length, 1, 'the empty file is seeded once');
+  assert.equal(posted[0].bookmarks[0].id, 'a');
+  assert.ok(posted[0].settings, 'preferences are seeded with the bookmarks');
+  assert.match(text(f.settings()), /已保存到文件/);
+  assert.match(text(f.settings()), /bookmarks\.json/);
+});
+
+test('records and preferences already in the file are adopted, and local extras are pushed back', async () => {
+  const posted = [];
+  const f = fixture(new Map([[key, JSON.stringify([{ id: 'b', title: '本地', savedAt: 9 }])]]), {
+    fetch: async (input, init) => {
+      if (init?.method === 'POST') { posted.push(JSON.parse(init.body)); return jsonResponse({ ok: true, path: '/p/bookmarks.json' }); }
+      return jsonResponse({ ok: true, exists: true, path: '/p/bookmarks.json', doc: {
+        bookmarks: [{ id: 'a', title: '文件里', savedAt: 5 }],
+        settings: { sort: 'title', showArchived: false, showDate: false, headerStar: true, rowStar: false },
+      } });
+    },
+  });
+  await f.settle(); await f.settle();
+  assert.deepEqual(openButtons(f.page()).map(row => text(row.children[0])), ['旅行备忘', '重命名：产品计划']);
+  assert.equal(field(f.settings(), 'sort').props.value, 'title');
+  assert.equal(field(f.settings(), 'showDate').props.checked, false);
+  assert.equal(posted.length, 1, 'the file is completed with the local-only record');
+  assert.deepEqual(posted[0].bookmarks.map(item => item.id).sort(), ['a', 'b']);
+});
+
+test('export writes the current bookmarks and preferences into a dated JSON download', () => {
+  const f = fixture(new Map([[key, JSON.stringify([{ id: 'a', title: '产品', savedAt: 7 }])]]));
+  const button = nodes(f.settings(), node => node.tag === 'button' && text(node) === '导出收藏')[0];
+  assert.ok(button);
+  button.props.onClick();
+  assert.equal(f.clicks.length, 1);
+  assert.match(f.clicks[0].download, /^dshm-session-bookmarks-\d{4}-\d{2}-\d{2}\.json$/);
+  assert.match(f.clicks[0].href, /^blob:test-/);
+  const payload = JSON.parse(f.blobs.get(f.clicks[0].href).parts.join(''));
+  assert.equal(payload.bookmarks[0].id, 'a');
+  assert.equal(payload.settings.sort, 'newest');
+});
+
+test('import merges a chosen JSON file into the bookmarks and writes it to the file', async () => {
+  const posted = [];
+  const f = fixture(new Map([[key, JSON.stringify([{ id: 'a', title: '产品', savedAt: 7 }])]]), {
+    fetch: async (input, init) => {
+      if (init?.method === 'POST') { posted.push(JSON.parse(init.body)); return jsonResponse({ ok: true, path: '/p/bookmarks.json' }); }
+      return jsonResponse({ ok: false, error: 'missing' }, 404);
+    },
+  });
+  const input = nodes(f.settings(), node => node.props.type === 'file')[0];
+  assert.ok(input);
+  await input.props.onChange({ currentTarget: { files: [{ text: async () => JSON.stringify({ bookmarks: [{ id: 'a', title: '旧', savedAt: 3 }, { id: 'z', title: '导入的', savedAt: 11 }] }) }] } });
+  assert.deepEqual(openButtons(f.page()).map(row => text(row.children[0])), ['导入的', '重命名：产品计划']);
+  assert.ok(posted.some(payload => payload.bookmarks.some(item => item.id === 'z')));
+});
+
+test('an import that is not this plugin JSON is refused without changing anything', async () => {
+  const f = fixture(new Map([[key, JSON.stringify([{ id: 'a', title: '产品', savedAt: 7 }])]]));
+  const input = nodes(f.settings(), node => node.props.type === 'file')[0];
+  await input.props.onChange({ currentTarget: { files: [{ text: async () => '{"nope":true}' }] } });
+  assert.deepEqual(JSON.parse(f.disk.get(key)).map(item => item.id), ['a']);
 });
